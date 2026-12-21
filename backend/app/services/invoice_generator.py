@@ -70,27 +70,39 @@ ERROR_TYPES = [
 ]
 
 
+def gstin_checksum(first_14):
+    """Calculate the GSTIN-style base-36 checksum character."""
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    factor = 2
+    total = 0
+
+    for char in reversed(first_14):
+        code = int(char) if char.isdigit() else ord(char) - ord("A") + 10
+        product = code * factor
+        total += product // 36 + product % 36
+        factor = 1 if factor == 2 else 2
+
+    return chars[(36 - (total % 36)) % 36]
+
+
 def random_gstin():
-    """Create a fictional GSTIN-shaped identifier."""
+    """Create a fictional GSTIN-shaped identifier with a calculated checksum."""
     state_code = random.choice(["27", "29", "07", "33", "09"])
-    pan_part = "".join(
-        random.choices(string.ascii_uppercase, k=5)
-    )
+    pan_part = "".join(random.choices(string.ascii_uppercase, k=5))
     pan_numbers = "".join(random.choices(string.digits, k=4))
     pan_last = random.choice(string.ascii_uppercase)
     entity_code = random.choice("123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
-    # The final character is deliberately not guaranteed
-    # to be a valid GSTIN checksum.
-    return (
+    first_14 = (
         state_code
         + pan_part
         + pan_numbers
         + pan_last
         + entity_code
         + "Z"
-        + random.choice(string.ascii_uppercase + string.digits)
     )
+
+    return first_14 + gstin_checksum(first_14)
 
 
 def calculate_invoice(invoice_number, index):
@@ -123,7 +135,7 @@ def calculate_invoice(invoice_number, index):
         days=random.randint(0, 250)
     )
 
-    invoice = {
+    return {
         "invoice_number": invoice_number,
         "invoice_date": invoice_date.isoformat(),
         "supplier_name": supplier,
@@ -145,8 +157,6 @@ def calculate_invoice(invoice_number, index):
         "expected_issue": None,
     }
 
-    return invoice
-
 
 def plant_error(invoice, error_type):
     """Intentionally introduce a known invoice error."""
@@ -155,21 +165,27 @@ def plant_error(invoice, error_type):
 
     if error_type == "gstin_checksum":
         current = invoice["supplier_gstin"]
-        last = "0" if current[-1] != "0" else "1"
-        invoice["supplier_gstin"] = current[:-1] + last
-        invoice["expected_issue"] = "Supplier GSTIN checksum requires validation"
+        replacement = "0" if current[-1] != "0" else "1"
+        invoice["supplier_gstin"] = current[:-1] + replacement
+        invoice["expected_issue"] = (
+            "Supplier GSTIN checksum requires validation"
+        )
 
     elif error_type == "tax_split_mismatch":
         invoice["cgst_amount"] = round(
             invoice["cgst_amount"] + 10, 2
         )
-        invoice["expected_issue"] = "GST tax split does not match calculated tax"
+        invoice["expected_issue"] = (
+            "GST tax split does not match calculated tax"
+        )
 
     elif error_type == "incorrect_total":
         invoice["total_amount"] = round(
             invoice["total_amount"] + 100, 2
         )
-        invoice["expected_issue"] = "Invoice total does not match component amounts"
+        invoice["expected_issue"] = (
+            "Invoice total does not match component amounts"
+        )
 
     elif error_type == "duplicate_invoice":
         invoice["expected_issue"] = "Duplicate invoice record"
@@ -278,27 +294,28 @@ def create_image_from_pdf(pdf_path, image_path):
     """Render the PDF into a photographed-style test image."""
 
     pdf = pymupdf.open(str(pdf_path))
-    page = pdf[0]
+    try:
+        page = pdf[0]
 
-    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5))
-    image = Image.frombytes(
-        "RGB",
-        [pixmap.width, pixmap.height],
-        pixmap.samples
-    )
+        pixmap = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5))
+        image = Image.frombytes(
+            "RGB",
+            [pixmap.width, pixmap.height],
+            pixmap.samples
+        )
 
-    # Slight rotation and image softness simulate a phone photo.
-    image = image.rotate(
-        random.uniform(-1.2, 1.2),
-        expand=False,
-        fillcolor="white"
-    )
+        image = image.rotate(
+            random.uniform(-1.2, 1.2),
+            expand=False,
+            fillcolor="white"
+        )
 
-    image = ImageEnhance.Contrast(image).enhance(0.92)
-    image = image.filter(ImageFilter.GaussianBlur(radius=0.25))
+        image = ImageEnhance.Contrast(image).enhance(0.92)
+        image = image.filter(ImageFilter.GaussianBlur(radius=0.25))
 
-    image.save(str(image_path), "JPEG", quality=88)
-    pdf.close()
+        image.save(str(image_path), "JPEG", quality=88)
+    finally:
+        pdf.close()
 
 
 def generate_dataset():
@@ -309,25 +326,26 @@ def generate_dataset():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     manifest = []
+    original_duplicate = None
 
     for index in range(1, TOTAL_INVOICES + 1):
         invoice_number = f"SYN-2026-{index:04d}"
 
         invoice = calculate_invoice(invoice_number, index)
 
-        # Plant one error in selected invoices.
-        # Four error categories are distributed across the dataset.
         if index % 10 == 0:
             error_type = ERROR_TYPES[(index // 10 - 1) % len(ERROR_TYPES)]
             plant_error(invoice, error_type)
 
-        # Create exact duplicate records at selected positions.
+        # Create two additional copies of invoice 50.
+        if index == 50:
+            original_duplicate = invoice.copy()
+
         if index in (51, 101):
-            original = next(
-                item for item in manifest
-                if item["invoice_number"] == "SYN-2026-0050"
-            )
-            invoice = original.copy()
+            if original_duplicate is None:
+                raise RuntimeError("Original duplicate invoice was not created.")
+
+            invoice = original_duplicate.copy()
             invoice["invoice_number"] = "SYN-2026-0050"
             invoice["planted_error"] = "duplicate_invoice"
             invoice["expected_issue"] = "Duplicate invoice record"
