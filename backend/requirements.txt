@@ -8,3 +8,4 @@ PyMuPDF
 reportlab
 Pillow
 python-dotenv
+pytesseract
