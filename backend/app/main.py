@@ -1,13 +1,27 @@
 
 from pathlib import Path
 from uuid import uuid4
+from io import BytesIO
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import (
+    FastAPI,
+    UploadFile,
+    File,
+    HTTPException,
+    Form
+)
+
 from fastapi.middleware.cors import CORSMiddleware
+
+from PIL import Image, UnidentifiedImageError
 
 from app.database import Base, engine
 from app import models
-from app.services.pdf_extractor import extract_invoice_data
+
+from app.services.invoice_processor import process_invoice_file
+
+from app.routes.invoice_routes import router as invoice_router
+from app.routes.export_routes import router as export_router
 
 
 # --------------------------------------------------
@@ -23,8 +37,23 @@ Base.metadata.create_all(bind=engine)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-UPLOAD_FOLDER = PROJECT_ROOT / "sample_data" / "uploads"
-UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+UPLOAD_FOLDER = (
+    PROJECT_ROOT / "sample_data" / "uploads"
+)
+
+UPLOAD_FOLDER.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png"
+}
 
 
 # --------------------------------------------------
@@ -33,14 +62,24 @@ UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="GST Invoice Inbox",
-    description="GST Invoice Management System for CA Firms",
+    description=(
+        "GST Invoice Management System for CA Firms. "
+        "Upload, extract, validate and review invoices."
+    ),
     version="1.0.0"
 )
 
 
 # --------------------------------------------------
+# REGISTER API ROUTERS
+# --------------------------------------------------
+
+app.include_router(invoice_router)
+app.include_router(export_router)
+
+
+# --------------------------------------------------
 # CORS CONFIGURATION
-# Allows React frontend to communicate with FastAPI
 # --------------------------------------------------
 
 app.add_middleware(
@@ -80,25 +119,24 @@ def health_check():
 
 
 # --------------------------------------------------
-# PDF INVOICE UPLOAD AND EXTRACTION ROUTE
+# FILE VALIDATION
 # --------------------------------------------------
 
-@app.post("/api/invoices/upload")
-async def upload_invoice(file: UploadFile = File(...)):
+def validate_uploaded_file(
+    filename: str,
+    content: bytes
+) -> str:
 
-    if not file.filename:
+    extension = Path(filename).suffix.lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail="Please select a PDF file."
+            detail=(
+                "Unsupported file format. "
+                "Upload PDF, JPG, JPEG or PNG files."
+            )
         )
-
-    if Path(file.filename).suffix.lower() != ".pdf":
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF files are allowed."
-        )
-
-    content = await file.read()
 
     if not content:
         raise HTTPException(
@@ -106,48 +144,128 @@ async def upload_invoice(file: UploadFile = File(...)):
             detail="The uploaded file is empty."
         )
 
-    if len(content) > 10 * 1024 * 1024:
+    if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
             detail="File size cannot exceed 10 MB."
         )
 
-    if not content.startswith(b"%PDF"):
+    if extension == ".pdf":
+
+        if not content.startswith(b"%PDF"):
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid PDF."
+            )
+
+    else:
+
+        try:
+            with Image.open(BytesIO(content)) as image:
+                image.verify()
+
+        except (
+            UnidentifiedImageError,
+            OSError,
+            ValueError
+        ) as error:
+
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded file is not a valid image."
+            ) from error
+
+    return extension
+
+
+# --------------------------------------------------
+# PDF AND IMAGE INVOICE UPLOAD
+# --------------------------------------------------
+
+@app.post("/api/invoices/upload")
+async def upload_invoice(
+    file: UploadFile = File(...),
+    client_id: int = Form(1)
+):
+
+    if not file.filename:
         raise HTTPException(
             status_code=400,
-            detail="The uploaded file is not a valid PDF."
+            detail="Please select an invoice file."
         )
 
-    # Generate a unique filename
-    stored_filename = f"{uuid4().hex}.pdf"
+    content = await file.read()
 
-    saved_path = UPLOAD_FOLDER / stored_filename
+    saved_path = None
 
     try:
-        # Save uploaded PDF
+
+        extension = validate_uploaded_file(
+            file.filename,
+            content
+        )
+
+        stored_filename = (
+            f"{uuid4().hex}{extension}"
+        )
+
+        saved_path = (
+            UPLOAD_FOLDER / stored_filename
+        )
+
         saved_path.write_bytes(content)
 
-        # Extract invoice information
-        extracted_data = extract_invoice_data(
-            str(saved_path)
+        processing_result = process_invoice_file(
+            file_path=str(saved_path),
+            client_id=client_id,
+            original_filename=file.filename
         )
 
         return {
-            "message": "Invoice uploaded and processed successfully.",
+            "message": (
+                "Invoice uploaded and processed successfully."
+            ),
+
             "original_filename": file.filename,
+
             "stored_filename": stored_filename,
-            "extracted_data": extracted_data
+
+            "file_type": extension.replace(".", ""),
+
+            "extracted_data": processing_result.get(
+                "extracted_data"
+            ),
+
+            "processing_result": {
+                key: value
+                for key, value in processing_result.items()
+                if key != "extracted_data"
+            }
         }
+
+    except HTTPException:
+        raise
+
+    except ValueError as error:
+
+        if saved_path and saved_path.exists():
+            saved_path.unlink()
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        ) from error
 
     except Exception as error:
 
-        # Delete incomplete upload if processing fails
-        if saved_path.exists():
+        if saved_path and saved_path.exists():
             saved_path.unlink()
 
         raise HTTPException(
             status_code=500,
-            detail=f"Invoice processing failed: {str(error)}"
+            detail=(
+                f"Invoice processing failed: {str(error)}"
+            )
         ) from error
 
     finally:
