@@ -1,4 +1,5 @@
 
+import logging
 from pathlib import Path
 from uuid import uuid4
 from io import BytesIO
@@ -15,13 +16,21 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from PIL import Image, UnidentifiedImageError
 
-from app.database import Base, engine
+from app.database import Base, engine, SessionLocal
 from app import models
 
 from app.services.invoice_processor import process_invoice_file
 
 from app.routes.invoice_routes import router as invoice_router
 from app.routes.export_routes import router as export_router
+
+
+# --------------------------------------------------
+# LOGGING
+# --------------------------------------------------
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------
@@ -37,14 +46,8 @@ Base.metadata.create_all(bind=engine)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-UPLOAD_FOLDER = (
-    PROJECT_ROOT / "sample_data" / "uploads"
-)
-
-UPLOAD_FOLDER.mkdir(
-    parents=True,
-    exist_ok=True
-)
+UPLOAD_FOLDER = PROJECT_ROOT / "sample_data" / "uploads"
+UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
@@ -116,6 +119,37 @@ def health_check():
     return {
         "status": "healthy"
     }
+
+
+# --------------------------------------------------
+# CLIENT VALIDATION
+# --------------------------------------------------
+
+def validate_client(client_id: int):
+
+    db = SessionLocal()
+
+    try:
+        client = (
+            db.query(models.Client)
+            .filter(models.Client.id == client_id)
+            .first()
+        )
+
+        if not client:
+            raise HTTPException(
+                status_code=404,
+                detail="Client not found."
+            )
+
+        if not client.is_active:
+            raise HTTPException(
+                status_code=403,
+                detail="This client account is inactive."
+            )
+
+    finally:
+        db.close()
 
 
 # --------------------------------------------------
@@ -194,24 +228,24 @@ async def upload_invoice(
             detail="Please select an invoice file."
         )
 
-    content = await file.read()
-
     saved_path = None
 
     try:
+
+        # Validate client before processing upload
+        validate_client(client_id)
+
+        # Read only up to 10 MB + 1 byte
+        content = await file.read(MAX_FILE_SIZE + 1)
 
         extension = validate_uploaded_file(
             file.filename,
             content
         )
 
-        stored_filename = (
-            f"{uuid4().hex}{extension}"
-        )
+        stored_filename = f"{uuid4().hex}{extension}"
 
-        saved_path = (
-            UPLOAD_FOLDER / stored_filename
-        )
+        saved_path = UPLOAD_FOLDER / stored_filename
 
         saved_path.write_bytes(content)
 
@@ -225,17 +259,12 @@ async def upload_invoice(
             "message": (
                 "Invoice uploaded and processed successfully."
             ),
-
             "original_filename": file.filename,
-
             "stored_filename": stored_filename,
-
             "file_type": extension.replace(".", ""),
-
             "extracted_data": processing_result.get(
                 "extracted_data"
             ),
-
             "processing_result": {
                 key: value
                 for key, value in processing_result.items()
@@ -244,29 +273,35 @@ async def upload_invoice(
         }
 
     except HTTPException:
-        raise
-
-    except ValueError as error:
 
         if saved_path and saved_path.exists():
             saved_path.unlink()
+
+        raise
+
+    except ValueError:
+
+        if saved_path and saved_path.exists():
+            saved_path.unlink()
+
+        logger.exception("Invoice processing validation error")
 
         raise HTTPException(
             status_code=400,
-            detail=str(error)
-        ) from error
+            detail="The invoice could not be processed. Please check the file."
+        )
 
-    except Exception as error:
+    except Exception:
 
         if saved_path and saved_path.exists():
             saved_path.unlink()
 
+        logger.exception("Unexpected invoice processing error")
+
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"Invoice processing failed: {str(error)}"
-            )
-        ) from error
+            detail="An internal error occurred while processing the invoice."
+        )
 
     finally:
         await file.close()
