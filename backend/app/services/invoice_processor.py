@@ -149,31 +149,75 @@ def process_invoice_file(
         else:
             processed_extraction_status = "complete"
 
+        
         # 7. Check for duplicate invoices within the same client.
         existing = db.query(Invoice).filter(
             Invoice.client_id == client_id,
             Invoice.supplier_gstin == extracted["supplier_gstin"],
             Invoice.invoice_number == extracted["invoice_number"]
-        ).first()
+        ).order_by(Invoice.id.asc()).first()
 
         duplicate_detected = existing is not None
 
         if duplicate_detected:
-            validation_issues.append({
+            duplicate_issue = {
                 "rule_code": "DUPLICATE_INVOICE",
                 "rule_name": "Duplicate invoice detection",
                 "severity": "high",
                 "status": "failed",
                 "field_name": "invoice_number",
                 "message": (
-                    "An invoice with the same supplier GSTIN and "
-                    "invoice number already exists for this client."
+                    "Duplicate upload blocked. An invoice with the "
+                    "same supplier GSTIN and invoice number already "
+                    "exists for this client."
                 ),
                 "expected_value": (
                     "Unique supplier GSTIN and invoice number"
                 ),
                 "actual_value": extracted["invoice_number"]
-            })
+            }
+
+            document.status = "duplicate"
+
+            db.add(ValidationResult(
+                invoice_id=existing.id,
+                rule_code=duplicate_issue["rule_code"],
+                rule_name=duplicate_issue["rule_name"],
+                severity=duplicate_issue["severity"],
+                status=duplicate_issue["status"],
+                field_name=duplicate_issue["field_name"],
+                message=duplicate_issue["message"],
+                expected_value=duplicate_issue["expected_value"],
+                actual_value=duplicate_issue["actual_value"],
+                is_resolved=False
+            ))
+
+            db.add(AuditLog(
+                client_id=client_id,
+                invoice_id=existing.id,
+                action="DUPLICATE_INVOICE_BLOCKED",
+                entity_type="document",
+                entity_id=document.id,
+                description=(
+                    f"Duplicate upload blocked for invoice "
+                    f"{extracted['invoice_number']}. "
+                    f"Original invoice ID: {existing.id}."
+                )
+            ))
+
+            db.commit()
+
+            return {
+                "document_id": document.id,
+                "invoice_id": existing.id,
+                "invoice_number": existing.invoice_number,
+                "extraction_status": existing.extraction_status,
+                "review_status": existing.review_status,
+                "validation_issue_count": 1,
+                "validation_issues": [duplicate_issue],
+                "duplicate_detected": True,
+                "extracted_data": extracted
+            }
 
         # 8. Create invoice database record.
         # The database currently requires non-null financial values.
