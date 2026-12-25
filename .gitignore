@@ -29,3 +29,29 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 **/__pycache__/
+
+# PyInstaller build output
+/build/
+/dist/
+
+# Installer executable output
+/installer/*.exe
+/installer/*.zip
+
+# Generated review and distribution archives
+/GSTInvoiceBox-Review.zip
+/GST-Invoice-Box-v1.0.0.zip
+
+# Backup files
+*.backup
+*_backup.py
+
+# Generated test exports
+/invoices_test.csv
+/purchase_register_test.csv
+/tally_test.xml
+
+# Generated invoice image
+/sample_data/image_invoices/SYN-2026-0002.png
+# Tesseract OCR binaries - keep locally for packaging
+/packaging/Tesseract-OCR/
