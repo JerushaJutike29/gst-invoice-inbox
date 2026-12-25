@@ -1,7 +1,8 @@
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
 
-const API = "http://127.0.0.1:8000";
+const API = "http://127.0.0.1:8001";
 const CLIENT_ID = 1;
 
 const money = (value) =>
@@ -11,11 +12,29 @@ const money = (value) =>
     maximumFractionDigits: 2,
   }).format(Number(value || 0));
 
+const dateFormat = (value) => {
+  if (!value) return "—";
+  return String(value).slice(0, 10);
+};
+
 function Status({ value }) {
   const normalized = String(value || "pending").toLowerCase();
+  const reviewed = normalized === "reviewed" || normalized === "resolved";
 
   return (
-    <span className={`status status-${normalized.replaceAll("_", "-")}`}>
+    <span
+      style={{
+        display: "inline-block",
+        padding: "6px 10px",
+        borderRadius: "20px",
+        fontSize: "11px",
+        fontWeight: 700,
+        textTransform: "capitalize",
+        background: reviewed ? "#123c39" : "#493526",
+        color: reviewed ? "#5df5c7" : "#ffbd83",
+        border: `1px solid ${reviewed ? "#1b766d" : "#80552f"}`,
+      }}
+    >
       {normalized.replaceAll("_", " ")}
     </span>
   );
@@ -26,15 +45,18 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [details, setDetails] = useState(null);
   const [file, setFile] = useState(null);
+
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState("");
+
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [exporting, setExporting] = useState("");
   const [form, setForm] = useState({});
 
   const request = async (path, options = {}) => {
@@ -42,7 +64,9 @@ function App() {
     const result = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-      throw new Error(result.detail || "The request could not be completed.");
+      throw new Error(
+        result.detail || "The request could not be completed."
+      );
     }
 
     return result;
@@ -56,6 +80,7 @@ function App() {
       const result = await request(
         `/api/invoices?client_id=${CLIENT_ID}&limit=500`
       );
+
       setInvoices(result.invoices || []);
     } catch (err) {
       setError(err.message);
@@ -74,8 +99,9 @@ function App() {
       const result = await request(
         `/api/invoices/${id}?client_id=${CLIENT_ID}`
       );
+
       setDetails(result);
-      setForm(result.invoice);
+      setForm(result.invoice || {});
     } catch (err) {
       setError(err.message);
     }
@@ -89,12 +115,16 @@ function App() {
     return invoices.filter((invoice) => {
       const matchesFilter =
         filter === "all" ||
-        (filter === "pending" && invoice.review_status === "pending") ||
-        (filter === "reviewed" && invoice.review_status === "reviewed") ||
-        (filter === "issues" && Number(invoice.unresolved_issue_count) > 0);
+        (filter === "pending" &&
+          invoice.review_status === "pending") ||
+        (filter === "reviewed" &&
+          invoice.review_status === "reviewed") ||
+        (filter === "issues" &&
+          Number(invoice.unresolved_issue_count) > 0);
 
-      const text =
-        `${invoice.invoice_number || ""} ${invoice.supplier_name || ""}`.toLowerCase();
+      const text = `${invoice.invoice_number || ""} ${
+        invoice.supplier_name || ""
+      }`.toLowerCase();
 
       return matchesFilter && text.includes(search.toLowerCase());
     });
@@ -109,7 +139,8 @@ function App() {
   ).length;
 
   const issueCount = invoices.reduce(
-    (total, invoice) => total + Number(invoice.unresolved_issue_count || 0),
+    (total, invoice) =>
+      total + Number(invoice.unresolved_issue_count || 0),
     0
   );
 
@@ -190,13 +221,16 @@ function App() {
     });
 
     try {
-      await request(`/api/invoices/${selected}?client_id=${CLIENT_ID}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
+      await request(
+        `/api/invoices/${selected}?client_id=${CLIENT_ID}`,
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
 
       setNotice("Invoice details saved successfully.");
       setEditing(false);
@@ -248,11 +282,6 @@ function App() {
     }
   };
 
-  const formatDate = (value) => {
-    if (!value) return "—";
-    return String(value).slice(0, 10);
-  };
-
   const downloadExport = async (format) => {
     setError("");
     setNotice("");
@@ -265,7 +294,6 @@ function App() {
 
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
-
         throw new Error(
           result.detail ||
             `Unable to download ${format.toUpperCase()} export.`
@@ -283,10 +311,11 @@ function App() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-
       window.URL.revokeObjectURL(downloadUrl);
 
-      setNotice(`${format.toUpperCase()} export downloaded successfully.`);
+      setNotice(
+        `${format.toUpperCase()} export downloaded successfully.`
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -294,121 +323,117 @@ function App() {
     }
   };
 
+  const editFields = [
+    ["supplier_name", "Supplier name", "text"],
+    ["supplier_gstin", "Supplier GSTIN", "text"],
+    ["buyer_name", "Buyer name", "text"],
+    ["buyer_gstin", "Buyer GSTIN", "text"],
+    ["invoice_number", "Invoice number", "text"],
+    ["invoice_date", "Invoice date", "date"],
+    ["taxable_value", "Taxable value", "number"],
+    ["cgst_amount", "CGST amount", "number"],
+    ["sgst_amount", "SGST amount", "number"],
+    ["igst_amount", "IGST amount", "number"],
+    ["total_tax", "Total tax", "number"],
+    ["total_amount", "Grand total", "number"],
+  ];
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon">GST</div>
-
+    <div className="new-app">
+      <header className="new-header">
+        <a href="#dashboard" className="new-brand">
+          <div className="new-brand-icon">GST</div>
           <div>
-            <strong>Invoice Inbox</strong>
-            <span>CA Firm Workspace</span>
+            <strong>GST Invoice Box</strong>
+            <small>Smart Invoice Management</small>
           </div>
-        </div>
-
-        <div className="nav-label">WORKSPACE</div>
-
-        <a href="#dashboard" className="nav-item active">
-          ▦ Dashboard
         </a>
 
-        <a href="#upload" className="nav-item">
-          ⇧ Upload invoices
-        </a>
+        <nav className="new-nav">
+          <a href="#dashboard">Dashboard</a>
+          <a href="#upload">Upload</a>
+          <a href="#queue">Invoices</a>
+          <a href="#exports">Export</a>
+        </nav>
 
-        <a href="#queue" className="nav-item">
-          ▤ Review queue
-        </a>
+        <span className="workspace-pill">CA Firm Workspace</span>
+      </header>
 
-        <div className="sidebar-bottom">
-          <div className="security-card">
-            <strong>Secure workspace</strong>
+      <main className="new-workspace" id="dashboard">
+        <section className="new-heading">
+          <div>
+            <span className="new-eyebrow">
+              GST DOCUMENT MANAGEMENT SYSTEM
+            </span>
+
+            <h1>Invoice Dashboard</h1>
+
             <p>
-              Manage, validate and review GST invoices in one place.
+              Extract, validate, review and export your GST invoices.
             </p>
           </div>
 
-          <small>GST Invoice Inbox · v1.0.0</small>
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar" id="dashboard">
-          <div>
-            <p className="breadcrumb">Workspace / Dashboard</p>
-            <h1>GST Invoice Dashboard</h1>
-            <p className="subheading">
-              Manage and review your firm's invoices.
-            </p>
-          </div>
-
-          <div className="profile">
-            <div className="avatar">CA</div>
-
+          <div className="heading-actions">
             <div>
-              <strong>CA Workspace</strong>
-              <span>Administrator</span>
+              <strong>Administrator</strong>
+              <small>CA Workspace</small>
             </div>
+
+            <div className="workspace-avatar">CA</div>
           </div>
-        </header>
-
-        {error && <div className="alert error">{error}</div>}
-        {notice && <div className="alert success">{notice}</div>}
-
-        <section className="welcome">
-          <div>
-            <span className="welcome-label">INVOICE MANAGEMENT</span>
-            <h2>Your GST invoice workspace</h2>
-            <p>
-              Upload invoices, review extracted information and manage
-              validation issues.
-            </p>
-          </div>
-
-          <div className="welcome-symbol">GST</div>
         </section>
 
-        <section className="stats-grid">
-          <article className="stat-card">
+        {error && (
+          <div className="new-alert error">
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div className="new-alert success">
+            {notice}
+          </div>
+        )}
+
+        <section className="overview-grid">
+          <article className="overview-card">
             <span>Total invoices</span>
             <strong>{invoices.length}</strong>
-            <small>Invoices in this workspace</small>
+            <small>Invoices in your workspace</small>
           </article>
 
-          <article className="stat-card">
+          <article className="overview-card">
+            <span>Reviewed invoices</span>
+            <strong>{reviewedCount}</strong>
+            <small>Completed invoice reviews</small>
+          </article>
+
+          <article className="overview-card">
             <span>Pending review</span>
             <strong>{pendingCount}</strong>
-            <small>Waiting for review</small>
-          </article>
-
-          <article className="stat-card">
-            <span>Reviewed</span>
-            <strong>{reviewedCount}</strong>
-            <small>Completed reviews</small>
-          </article>
-
-          <article className="stat-card">
-            <span>Unresolved issues</span>
-            <strong>{issueCount}</strong>
-            <small>Validation findings</small>
+            <small>
+              {issueCount} unresolved validation issue(s)
+            </small>
           </article>
         </section>
 
-        <section className="panel" id="upload">
-          <div className="section-heading">
+        <section className="new-panel upload-section" id="upload">
+          <div className="new-section-heading">
             <div>
-              <span className="eyebrow">DOCUMENT INTAKE</span>
-              <h2>Upload an invoice</h2>
+              <span className="new-eyebrow">DOCUMENT INTAKE</span>
+              <h2>Upload GST Invoice</h2>
               <p>
-                Select a PDF or image invoice for automatic processing.
+                Upload PDF or image invoices for automatic data extraction.
               </p>
             </div>
 
-            <span className="file-badge">PDF · JPG · PNG · Max 10 MB</span>
+            <span className="new-file-label">
+              PDF · JPG · JPEG · PNG
+            </span>
           </div>
 
           <form onSubmit={handleUpload}>
-            <label className="dropzone">
+            <label className="new-dropzone">
               <input
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
@@ -417,19 +442,23 @@ function App() {
                 }
               />
 
-              <span className="upload-symbol">↑</span>
+              <span className="new-upload-icon">↑</span>
+
               <strong>Choose an invoice file</strong>
-              <span>Click to browse PDF, JPG, JPEG or PNG files</span>
+
+              <span>
+                Click to browse or select a PDF or image invoice
+              </span>
+
               <small>Maximum file size: 10 MB</small>
             </label>
 
             {file && (
-              <div className="selected-file">
-                <span>{file.name}</span>
+              <div className="new-selected-file">
+                <span>📄 {file.name}</span>
 
                 <button
                   type="button"
-                  className="text-button"
                   onClick={() => setFile(null)}
                 >
                   Remove
@@ -438,52 +467,51 @@ function App() {
             )}
 
             <button
-              className="primary-button"
+              className="new-primary-button"
               disabled={!file || uploading}
+              type="submit"
             >
               {uploading
                 ? "Processing invoice..."
-                : "Upload and process invoice"}
+                : "Upload and Process Invoice"}
             </button>
           </form>
         </section>
 
-        <section className="panel" id="queue">
-          <div className="section-heading queue-heading">
+        <section className="new-panel" id="queue">
+          <div className="new-section-heading">
             <div>
-              <span className="eyebrow">WORK MANAGEMENT</span>
-              <h2>Invoice review queue</h2>
+              <span className="new-eyebrow">WORK MANAGEMENT</span>
+              <h2>Invoice Review Queue</h2>
               <p>
-                Select an invoice to view details and validation findings.
+                View extracted invoices and manage their review status.
               </p>
             </div>
 
-            <div className="details-actions">
+            <div className="new-export-actions" id="exports">
               <button
+                className="new-secondary-button"
                 type="button"
-                className="secondary-button"
                 onClick={() => downloadExport("csv")}
                 disabled={exporting !== ""}
               >
-                {exporting === "csv"
-                  ? "Downloading CSV..."
-                  : "Download CSV"}
+                {exporting === "csv" ? "Downloading..." : "Export CSV"}
               </button>
 
               <button
+                className="new-primary-button"
                 type="button"
-                className="primary-small"
                 onClick={() => downloadExport("excel")}
                 disabled={exporting !== ""}
               >
                 {exporting === "excel"
-                  ? "Downloading Excel..."
-                  : "Download Excel"}
+                  ? "Downloading..."
+                  : "Export Excel"}
               </button>
 
               <button
+                className="new-secondary-button"
                 type="button"
-                className="secondary-button"
                 onClick={loadInvoices}
                 disabled={loading}
               >
@@ -492,9 +520,9 @@ function App() {
             </div>
           </div>
 
-          <div className="toolbar">
+          <div className="new-toolbar">
             <input
-              className="search-input"
+              type="text"
               placeholder="Search invoice number or supplier..."
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -511,99 +539,88 @@ function App() {
             </select>
           </div>
 
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Invoice</th>
-                  <th>Supplier</th>
-                  <th>Date</th>
-                  <th>Amount</th>
-                  <th>Review status</th>
-                  <th>Issues</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
+          <div className="new-invoice-list">
+            {visibleInvoices.map((invoice) => (
+              <article className="new-invoice-row" key={invoice.id}>
+                <div className="invoice-file-icon">GST</div>
 
-              <tbody>
-                {visibleInvoices.map((invoice) => (
-                  <tr
-                    key={invoice.id}
-                    className={
-                      selected === invoice.id ? "selected-row" : ""
-                    }
+                <div className="invoice-main-info">
+                  <strong>
+                    {invoice.invoice_number || "Invoice not detected"}
+                  </strong>
+
+                  <span>
+                    {invoice.supplier_name || "Unknown supplier"}
+                  </span>
+
+                  <small>
+                    Invoice ID: {invoice.id} ·{" "}
+                    {dateFormat(invoice.invoice_date)}
+                  </small>
+                </div>
+
+                <div className="invoice-amount">
+                  <strong>{money(invoice.total_amount)}</strong>
+
+                  <Status value={invoice.review_status} />
+
+                  {Number(invoice.unresolved_issue_count) > 0 && (
+                    <span className="new-issue-label">
+                      {invoice.unresolved_issue_count} issue(s)
+                    </span>
+                  )}
+                </div>
+
+                <div className="invoice-row-actions">
+                  <button
+                    className="new-view-button"
+                    type="button"
+                    onClick={() => loadDetails(invoice.id)}
                   >
-                    <td>
-                      <strong>
-                        {invoice.invoice_number || "Not detected"}
-                      </strong>
-                      <small>ID: {invoice.id}</small>
-                    </td>
+                    View details
+                  </button>
+                </div>
+              </article>
+            ))}
 
-                    <td>{invoice.supplier_name || "Unknown supplier"}</td>
-                    <td>{formatDate(invoice.invoice_date)}</td>
-                    <td>{money(invoice.total_amount)}</td>
+            {!loading && visibleInvoices.length === 0 && (
+              <div className="new-empty">
+                No invoices found. Upload an invoice to get started.
+              </div>
+            )}
 
-                    <td>
-                      <Status value={invoice.review_status} />
-                    </td>
-
-                    <td>
-                      <span
-                        className={
-                          Number(invoice.unresolved_issue_count)
-                            ? "issue-count"
-                            : "no-issues"
-                        }
-                      >
-                        {invoice.unresolved_issue_count || 0}
-                      </span>
-                    </td>
-
-                    <td>
-                      <button
-                        type="button"
-                        className="table-button"
-                        onClick={() => loadDetails(invoice.id)}
-                      >
-                        View
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-
-                {!loading && visibleInvoices.length === 0 && (
-                  <tr>
-                    <td colSpan="7" className="empty">
-                      No invoices found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+            {loading && (
+              <div className="new-empty">
+                Loading invoices...
+              </div>
+            )}
           </div>
         </section>
 
-        {details && details.invoice && (
-          <section className="panel details-panel">
-            <div className="section-heading">
+        {details?.invoice && (
+          <section className="new-panel new-details-panel">
+            <div className="new-section-heading">
               <div>
-                <span className="eyebrow">INVOICE DETAILS</span>
-                <h2>{details.invoice.invoice_number}</h2>
+                <span className="new-eyebrow">INVOICE DETAILS</span>
+
+                <h2>
+                  {details.invoice.invoice_number || "Invoice details"}
+                </h2>
+
                 <p>
                   Invoice ID: {details.invoice.id} · Document ID:{" "}
-                  {details.invoice.document_id}
+                  {details.invoice.document_id || "—"}
                 </p>
               </div>
 
               <Status value={details.invoice.review_status} />
             </div>
 
-            <div className="details-actions">
+            <div className="new-export-actions">
               {!editing ? (
                 <button
+                  className="new-secondary-button"
                   type="button"
-                  className="secondary-button"
                   onClick={() => setEditing(true)}
                 >
                   Edit invoice
@@ -611,17 +628,17 @@ function App() {
               ) : (
                 <>
                   <button
+                    className="new-primary-button"
                     type="button"
-                    className="primary-small"
-                    onClick={saveInvoice}
                     disabled={saving}
+                    onClick={saveInvoice}
                   >
                     {saving ? "Saving..." : "Save changes"}
                   </button>
 
                   <button
+                    className="new-secondary-button"
                     type="button"
-                    className="secondary-button"
                     onClick={() => {
                       setForm(details.invoice);
                       setEditing(false);
@@ -634,8 +651,8 @@ function App() {
 
               {details.invoice.review_status !== "reviewed" && (
                 <button
+                  className="new-secondary-button"
                   type="button"
-                  className="review-button"
                   onClick={() => markReviewed(details.invoice.id)}
                 >
                   Mark as reviewed
@@ -643,21 +660,8 @@ function App() {
               )}
             </div>
 
-            <form className="edit-grid" onSubmit={saveInvoice}>
-              {[
-                ["supplier_name", "Supplier name", "text"],
-                ["supplier_gstin", "Supplier GSTIN", "text"],
-                ["buyer_name", "Buyer name", "text"],
-                ["buyer_gstin", "Buyer GSTIN", "text"],
-                ["invoice_number", "Invoice number", "text"],
-                ["invoice_date", "Invoice date", "date"],
-                ["taxable_value", "Taxable value", "number"],
-                ["cgst_amount", "CGST", "number"],
-                ["sgst_amount", "SGST", "number"],
-                ["igst_amount", "IGST", "number"],
-                ["total_tax", "Total tax", "number"],
-                ["total_amount", "Grand total", "number"],
-              ].map(([field, label, type]) => (
+            <form className="new-edit-grid" onSubmit={saveInvoice}>
+              {editFields.map(([field, label, type]) => (
                 <label key={field}>
                   <span>{label}</span>
 
@@ -674,16 +678,18 @@ function App() {
               ))}
             </form>
 
-            <h3 className="subsection-title">Validation findings</h3>
+            <h3 className="new-subtitle">
+              Validation Findings
+            </h3>
 
             {(details.validation_issues || []).length === 0 ? (
-              <p className="empty">
+              <div className="new-empty">
                 No validation findings recorded for this invoice.
-              </p>
+              </div>
             ) : (
-              <div className="issues-list">
+              <div className="new-issues-list">
                 {details.validation_issues.map((issue) => (
-                  <article className="issue-card" key={issue.id}>
+                  <article className="new-issue-card" key={issue.id}>
                     <div>
                       <strong>
                         {issue.rule_name || issue.rule_code}
@@ -692,8 +698,8 @@ function App() {
                       <p>{issue.message}</p>
 
                       <small>
-                        {issue.field_name || "General"} · {issue.severity} ·{" "}
-                        {issue.status}
+                        {issue.field_name || "General"} ·{" "}
+                        {issue.severity} · {issue.status}
                       </small>
 
                       {issue.is_resolved && (
@@ -703,8 +709,8 @@ function App() {
 
                     {!issue.is_resolved && (
                       <button
+                        className="new-secondary-button"
                         type="button"
-                        className="secondary-button"
                         onClick={() => resolveIssue(issue.id)}
                       >
                         Resolve
@@ -717,8 +723,10 @@ function App() {
           </section>
         )}
 
-        <footer>
-          GST Invoice Inbox · Extract. Validate. Review. Export.
+        <footer className="new-footer">
+          GST Invoice Box · Extract. Validate. Review. Export.
+          <br />
+          Smart GST invoice management for CA firms.
         </footer>
       </main>
     </div>

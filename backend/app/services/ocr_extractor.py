@@ -10,9 +10,25 @@ from PIL import Image, ImageOps
 # 1. TESSERACT CONFIGURATION
 # ==================================================
 
-pytesseract.pytesseract.tesseract_cmd = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
+import sys
+import os
+
+if getattr(sys, "frozen", False):
+    application_dir = Path(sys._MEIPASS)
+    tesseract_dir = application_dir / "Tesseract-OCR"
+else:
+    application_dir = Path(__file__).resolve().parents[3]
+    tesseract_dir = application_dir / "packaging" / "Tesseract-OCR"
+
+bundled_tesseract = tesseract_dir / "tesseract.exe"
+
+if bundled_tesseract.exists():
+    pytesseract.pytesseract.tesseract_cmd = str(bundled_tesseract)
+    os.environ["TESSDATA_PREFIX"] = str(tesseract_dir / "tessdata")
+else:
+    pytesseract.pytesseract.tesseract_cmd = (
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    )
 
 
 # ==================================================

@@ -1,28 +1,33 @@
+﻿import os
+from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-# SQLite database location
-DATABASE_URL = "sqlite:///./gst_invoice_box.db"
+data_dir = os.environ.get("GST_INVOICE_DATA_DIR")
 
-# Create database engine
+if data_dir:
+    DATA_DIR = Path(data_dir)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DATABASE_PATH = DATA_DIR / "gst_invoice_box.db"
+    DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+else:
+    DATABASE_URL = "sqlite:///./gst_invoice_box.db"
+
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False}
 )
 
-# Create database session
 SessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False,
     bind=engine
 )
 
-# Base class for all database models
 Base = declarative_base()
 
 
-# Database connection dependency
 def get_db():
     db = SessionLocal()
     try:

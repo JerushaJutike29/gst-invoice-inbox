@@ -1,5 +1,9 @@
 
 import logging
+import os
+import sys
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from uuid import uuid4
 from io import BytesIO
@@ -46,7 +50,13 @@ Base.metadata.create_all(bind=engine)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-UPLOAD_FOLDER = PROJECT_ROOT / "sample_data" / "uploads"
+data_dir = os.environ.get("GST_INVOICE_DATA_DIR")
+
+if data_dir:
+    UPLOAD_FOLDER = Path(data_dir) / "uploads"
+else:
+    UPLOAD_FOLDER = PROJECT_ROOT / "sample_data" / "uploads"
+
 UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -87,48 +97,14 @@ app.include_router(export_router)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
-# --------------------------------------------------
-# HOME ROUTE
-# --------------------------------------------------
-
-@app.get("/")
-def home():
-    return {
-        "message": "Welcome to GST Invoice Inbox!",
-        "status": "Application is running",
-        "database": "Connected"
-    }
-
-
-# --------------------------------------------------
-# HEALTH CHECK ROUTE
-# --------------------------------------------------
-
-@app.get("/health")
-def health_check():
-    return {
-        "status": "healthy"
-    }
-
-
-# --------------------------------------------------
-# CLIENT VALIDATION
-# --------------------------------------------------
-
 def validate_client(client_id: int):
-
     db = SessionLocal()
-
     try:
         client = (
             db.query(models.Client)
@@ -305,3 +281,36 @@ async def upload_invoice(
 
     finally:
         await file.close()
+
+
+# --------------------------------------------------
+# FRONTEND STATIC FILES
+# --------------------------------------------------
+
+if getattr(sys, "frozen", False):
+    FRONTEND_DIST = Path(sys._MEIPASS) / "frontend_dist"
+else:
+    FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+if FRONTEND_DIST.exists():
+    assets_folder = FRONTEND_DIST / "assets"
+
+    if assets_folder.exists():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_folder)),
+            name="assets"
+        )
+
+    @app.get("/", include_in_schema=False)
+    async def frontend_home():
+        return FileResponse(FRONTEND_DIST / "index.html")
+
+    @app.get("/{frontend_path:path}", include_in_schema=False)
+    async def frontend_fallback(frontend_path: str):
+        requested_file = FRONTEND_DIST / frontend_path
+
+        if requested_file.is_file():
+            return FileResponse(requested_file)
+
+        return FileResponse(FRONTEND_DIST / "index.html")
